@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff House Check-in</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 24px 16px; color: #222; }
+    .card { max-width: 380px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 24px;
+            box-shadow: 0 2px 10px rgba(0,0,0,.08); text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .room { font-size: 15px; color: #555; margin-bottom: 18px; }
+    select, input, button { width: 100%; font-size: 17px; padding: 12px; border-radius: 10px; box-sizing: border-box; }
+    select, input { border: 1px solid #bbb; margin-bottom: 12px; background: #fff; color: #222; }
+    button { border: 0; background: #1a73e8; color: #fff; font-weight: bold; }
+    button:disabled { background: #9bbcf0; }
+    .hint { font-size: 13px; color: #666; margin: -6px 0 12px; }
+    .status { margin-top: 18px; font-size: 16px; line-height: 1.5; }
+    .status b { display: block; font-size: 19px; margin-bottom: 6px; }
+    .ok b { color: #188038; }
+    .warn b { color: #b06000; }
+    .err b { color: #c5221f; }
+    a { display: inline-block; margin-top: 16px; color: #1a73e8; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Staff House Check-in</h1>
+    <div class="room" id="room"></div>
+    <div id="pick" hidden>
+      <select id="name"><option value="">— Choose your name —</option></select>
+      <div id="newBox" hidden>
+        <input id="newName" type="text" maxlength="40" autocomplete="name" placeholder="Type your name">
+        <div class="hint" id="newHint"></div>
+      </div>
+      <button id="go">Check in</button>
+    </div>
+    <div class="status" id="status"></div>
+    <a href="#" id="change" hidden>Not you? Change name</a>
+  </div>
+
+  <script>
+    // Your Apps Script web app link (ends in /exec). Scans are sent here in the background.
+    const API = 'https://script.google.com/macros/s/AKfycbzBuyOX-eqoEyPJHJZV4fnt0I_eHKReXrzCp6I0SfbD0m0Ef5X0iYRVoQgaeXnHJTBO/exec';
+
+    const ROOMS = ['1-A', '1-B', '1-C', '2-A', '2-B', '2-C'];
+    const ROOM = (new URLSearchParams(location.search).get('room') || '').toUpperCase().trim();
+    const KEY = 'staffhouse_name';
+    const NEW = '__new__', MORE = '__more__';
+    const $ = id => document.getElementById(id);
+    let NAMES = { room: [], floor: [], other: [] }, ALL = [];
+
+    function store(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch (e) {} }
+    function stored() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+
+    function show(cls, title, lines) {
+      const s = $('status');
+      s.className = 'status ' + cls;
+      s.innerHTML = '';
+      const b = document.createElement('b'); b.textContent = title; s.appendChild(b);
+      (lines || []).forEach(l => { const d = document.createElement('div'); d.textContent = l; s.appendChild(d); });
+    }
+
+    // No cookies are sent, so it doesn't matter how many Google accounts the phone has.
+    async function api(method, params, body) {
+      const url = API + (params ? '?' + new URLSearchParams(params) : '');
+      const opts = { method: method, credentials: 'omit', redirect: 'follow' };
+      if (body) opts.body = JSON.stringify(body);     // text/plain → no CORS preflight
+      const res = await fetch(url, opts);
+      if (!res.ok) throw new Error('Server error ' + res.status);
+      return res.json();
+    }
+
+    const floorWord = ROOM.charAt(0) === '1' ? '1st' : '2nd';
+    const otherWord = ROOM.charAt(0) === '1' ? '2nd' : '1st';
+    const sel = $('name');
+    let more;
+
+    function group(label, names, before) {
+      if (!names.length) return;
+      const g = document.createElement('optgroup'); g.label = label;
+      names.forEach(n => { const o = document.createElement('option'); o.value = o.textContent = n; g.appendChild(o); });
+      sel.insertBefore(g, before || null);
+    }
+
+    function buildList() {
+      group('Room ' + ROOM, NAMES.room);
+      group('Others on the ' + floorWord + ' Floor', NAMES.floor);
+      more = document.createElement('option'); more.value = MORE; more.textContent = 'Show ' + otherWord + ' Floor names…';
+      if (NAMES.other.length) sel.appendChild(more);
+      const add = document.createElement('option'); add.value = NEW; add.textContent = '➕ Add new person…';
+      sel.appendChild(add);
+      $('newHint').textContent = 'You will be added to the ' + floorWord + ' Floor list.';
+    }
+
+    function showPicker() {
+      $('pick').hidden = false;
+      $('change').hidden = true;
+      $('status').innerHTML = '';
+      $('go').disabled = false;
+    }
+
+    async function submit(name, isNew) {
+      $('pick').hidden = true;
+      $('change').hidden = true;
+      show('', isNew ? 'Adding you…' : 'Checking in…', [name]);
+      try {
+        const r = await api('POST', null, { name: name, room: ROOM, isNew: !!isNew });
+        if (r.error) throw new Error(r.error);
+        if (r.ok) store(r.name || name);
+        show(r.ok ? 'ok' : 'warn', r.title, r.lines);
+      } catch (err) {
+        show('err', 'Could not check in', [err.message || String(err), 'Check your internet and scan again.']);
+      }
+      $('change').hidden = false;
+    }
+
+    sel.onchange = () => {
+      if (sel.value === MORE) {
+        group(otherWord + ' Floor', NAMES.other, more);
+        more.remove();
+        sel.value = '';
+      }
+      const isNew = sel.value === NEW;
+      $('newBox').hidden = !isNew;
+      if (isNew) $('newName').focus();
+    };
+
+    $('go').onclick = () => {
+      const v = sel.value;
+      if (v === NEW) {
+        const n = $('newName').value.replace(/\s+/g, ' ').trim();
+        if (!n) { show('err', 'Please type your name.'); return; }
+        const same = ALL.find(x => x.toLowerCase() === n.toLowerCase());
+        $('go').disabled = true;
+        submit(same || n, !same);
+        return;
+      }
+      if (!v || v === MORE) { show('err', 'Please choose your name.'); return; }
+      $('go').disabled = true;
+      submit(v);
+    };
+    $('change').onclick = e => { e.preventDefault(); store(''); showPicker(); };
+
+    (async function start() {
+      if (!ROOMS.includes(ROOM)) {
+        show('err', 'Room missing', ['Please scan the QR code on your room door.']);
+        return;
+      }
+      $('room').textContent = 'Room ' + ROOM;
+      const me = stored();
+      show('', 'Loading…');
+      try {
+        NAMES = await api('GET', { api: 'names', room: ROOM });
+        if (NAMES.error) throw new Error(NAMES.error);
+      } catch (err) {
+        if (me) { submit(me); return; }            // still let a remembered person check in
+        show('err', 'Could not load the name list', [err.message || String(err), 'Check your internet and scan again.']);
+        return;
+      }
+      ALL = NAMES.room.concat(NAMES.floor, NAMES.other);
+      buildList();
+      if (me && ALL.indexOf(me) >= 0) submit(me); else showPicker();
+    })();
+  </script>
+</body>
+</html>
